@@ -91,7 +91,8 @@ function gaugeText(pct, style = "boxes") {
 // the rest are cleared, and Herdr hides valueless tokens. `_na` carries an
 // elapsed window (reset passed, no fresh sample) as a dim honest `-%`, so a
 // stale fallback still shows every window instead of dropping the session
-// one. `umodel` names the model an omp pane is currently running.
+// one. `umodel` names the model the pane's agent is currently running
+// (lib/models.js).
 const SLOTS = 3;
 const VARIANTS = ["ok", "warn", "bad", "na"];
 const ALL_TOKENS = ["upfx"]
@@ -163,25 +164,9 @@ function usageTokens(vendor, snap, display, gauge, clock) {
 
 // ------------------------------------------------------ model detection
 
-// omp records model_change events (and per-message model fields) in its
-// session jsonl; the last occurrence in the tail is the active model.
-function ompModel(sessionPath) {
-  try {
-    const fd = fs.openSync(sessionPath, "r");
-    const size = fs.fstatSync(fd).size;
-    const len = Math.min(size, 65536);
-    const buf = Buffer.alloc(len);
-    fs.readSync(fd, buf, 0, len, size - len);
-    fs.closeSync(fd);
-    const matches = buf.toString("utf8").match(/"model":"([^"]+)"/g);
-    if (matches) {
-      const model = matches[matches.length - 1].slice(9, -1);
-      return model.replace(/^[^/]*\//, ""); // drop vendor prefix
-    }
-  } catch {}
-  return null;
-}
+const { modelSource, paneModel } = require("../lib/models");
 
+// An omp pane can run any vendor's model; its quota follows the model.
 function vendorForModel(model) {
   const m = model.toLowerCase();
   if (m.includes("claude")) return "claude";
@@ -198,16 +183,8 @@ function nextSeq() {
 
 function agentTokens(agent, limits, cfg) {
   let vendor = cfg.kindMap[agent.agent];
-  let model = null;
-  if (
-    cfg.showModel &&
-    agent.agent === "omp" &&
-    agent.agent_session &&
-    agent.agent_session.kind === "path"
-  ) {
-    model = ompModel(agent.agent_session.value);
-    if (model) vendor = vendorForModel(model) || vendor;
-  }
+  const model = cfg.showModel ? paneModel(agent) : null;
+  if (model && agent.agent === "omp") vendor = vendorForModel(model) || vendor;
   const tokens = (vendor && usageTokens(vendor, limits[vendor], cfg.display, cfg.gauge, cfg.clock)) || {};
   if (model) tokens.umodel = model;
   return Object.keys(tokens).length > 0 ? { model, tokens } : null;
@@ -254,9 +231,8 @@ function syncModelWatchers(runtime, cfg) {
   const desired = new Map();
   if (cfg.showModel) {
     for (const agent of runtime.agents.values()) {
-      if (agent.agent === "omp" && agent.agent_session && agent.agent_session.kind === "path") {
-        desired.set(agent.pane_id, agent.agent_session.value);
-      }
+      const source = modelSource(agent);
+      if (source) desired.set(agent.pane_id, source.path);
     }
   }
 
