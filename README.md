@@ -138,7 +138,8 @@ the Herdr sidebar, under the agent's own entry:
 A background reporter pushes pane-metadata tokens
 (`herdr pane report-metadata`) to every live agent pane. Quota snapshots refresh
 once a minute; each agent's model source is watched separately so model
-changes reach the sidebar within about 250 ms. Tokens have a 5-minute TTL so
+changes reach the sidebar within about 250 ms, and new panes or sessions
+are picked up within about 5 seconds. Tokens have a 5-minute TTL so
 rows disappear if the reporter stops. Toggle it (a `[[startup]]` hook resumes
 it across server restarts while enabled):
 

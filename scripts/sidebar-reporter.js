@@ -26,6 +26,7 @@ const configDir = process.env.HERDR_PLUGIN_CONFIG_DIR || null;
 const SOURCE = "herdr-plugin-agent-quota";
 const INTERVAL_MS = 60_000;
 const MODEL_POLL_MS = 250;
+const DISCOVER_MS = 5_000;
 const TTL_MS = 5 * 60_000; // tokens vanish shortly after the reporter dies
 const GAUGE_W = 5;
 
@@ -187,11 +188,16 @@ function agentTokens(agent, limits, cfg) {
   if (model && agent.agent === "omp") vendor = vendorForModel(model) || vendor;
   const tokens = (vendor && usageTokens(vendor, limits[vendor], cfg.display, cfg.gauge, cfg.clock)) || {};
   if (model) tokens.umodel = model;
-  return Object.keys(tokens).length > 0 ? { model, tokens } : null;
+  return { model, tokens };
 }
 
-function reportAgent(agent, limits, cfg, snapshot = agentTokens(agent, limits, cfg)) {
-  if (!snapshot) return null;
+// Send a pane its tokens and clear the rest. A pane with no tokens gets an
+// all-clear only when it carried some before, so a model or quota row that
+// went away does not linger until the TTL. Returns whether the pane now
+// carries tokens.
+function reportAgent(agent, snapshot, hadTokens) {
+  const empty = Object.keys(snapshot.tokens).length === 0;
+  if (empty && !hadTokens) return false;
   const args = [
     "pane",
     "report-metadata",
@@ -208,20 +214,18 @@ function reportAgent(agent, limits, cfg, snapshot = agentTokens(agent, limits, c
     else args.push("--clear-token", name);
   }
   run(args);
-  return snapshot.model;
+  return !empty;
 }
 
-function refreshModel(runtime, paneId) {
+function refreshModel(runtime, paneId, cfg = loadConfig()) {
   const agent = runtime.agents.get(paneId);
   if (!agent) return;
-  const cfg = loadConfig();
   const snapshot = agentTokens(agent, runtime.limits, cfg);
-  const model = snapshot && snapshot.model;
-  if (model === runtime.models.get(paneId)) return;
+  if (snapshot.model === runtime.models.get(paneId)) return;
   try {
-    reportAgent(agent, runtime.limits, cfg, snapshot);
-    runtime.models.set(paneId, model);
-    runtime.reported.add(paneId);
+    if (reportAgent(agent, snapshot, runtime.reported.has(paneId))) runtime.reported.add(paneId);
+    else runtime.reported.delete(paneId);
+    runtime.models.set(paneId, snapshot.model);
   } catch (e) {
     process.stderr.write(`[${new Date().toISOString()}] model report ${paneId}: ${e.message}\n`);
   }
@@ -257,6 +261,21 @@ function closeModelWatchers(runtime) {
   runtime.watchers.clear();
 }
 
+function setAgents(runtime) {
+  const agents = run(["agent", "list"]).result.agents || [];
+  runtime.agents = new Map(agents.filter((a) => a.pane_id).map((a) => [a.pane_id, a]));
+}
+
+// Between quota ticks: pick up new panes, new sessions (/clear, resume) and
+// session files that did not exist yet, so a model shows within seconds
+// instead of at the next tick.
+function discover(runtime) {
+  const cfg = loadConfig();
+  if (!cfg.showModel) return;
+  setAgents(runtime);
+  syncModelWatchers(runtime, cfg);
+  for (const paneId of runtime.agents.keys()) refreshModel(runtime, paneId, cfg);
+}
 
 // ------------------------------------------------------------------ loop
 
@@ -271,23 +290,24 @@ async function tick(runtime) {
       "\n",
   );
   const cfg = loadConfig();
-  const agents = run(["agent", "list"]).result.agents || [];
   runtime.limits = limits;
-  runtime.agents = new Map(agents.filter((a) => a.pane_id).map((a) => [a.pane_id, a]));
+  setAgents(runtime);
   syncModelWatchers(runtime, cfg);
 
-  const seen = new Set();
+  const reported = new Set();
   for (const agent of runtime.agents.values()) {
+    const paneId = agent.pane_id;
+    const hadTokens = runtime.reported.has(paneId);
     try {
-      const model = reportAgent(agent, limits, cfg);
-      runtime.models.set(agent.pane_id, model);
-      seen.add(agent.pane_id);
+      const snapshot = agentTokens(agent, limits, cfg);
+      if (reportAgent(agent, snapshot, hadTokens)) reported.add(paneId);
+      runtime.models.set(paneId, snapshot.model);
     } catch (e) {
-      process.stderr.write(`[${new Date().toISOString()}] report ${agent.pane_id}: ${e.message}\n`);
+      if (hadTokens) reported.add(paneId); // still to be cleared on exit
+      process.stderr.write(`[${new Date().toISOString()}] report ${paneId}: ${e.message}\n`);
     }
   }
-  runtime.reported.clear();
-  for (const paneId of seen) runtime.reported.add(paneId);
+  runtime.reported = reported;
 }
 
 function clearAll(reported) {
@@ -337,8 +357,16 @@ async function runMode() {
       busy = false;
     }
   };
-  await safeTick();
+  const safeDiscover = () => {
+    try {
+      discover(runtime);
+    } catch (e) {
+      process.stderr.write(`[${new Date().toISOString()}] discover: ${e.message}\n`);
+    }
+  };
+  await safeTick(); // discovery reports quota too, so it starts once limits are known
   setInterval(safeTick, INTERVAL_MS);
+  setInterval(safeDiscover, DISCOVER_MS);
 }
 
 // ------------------------------------------------------------------ control
