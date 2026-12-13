@@ -26,6 +26,7 @@ const configDir = process.env.HERDR_PLUGIN_CONFIG_DIR || null;
 const SOURCE = "herdr-plugin-agent-quota";
 const INTERVAL_MS = 60_000;
 const MODEL_POLL_MS = 250;
+const DISCOVER_MS = 5_000;
 const TTL_MS = 5 * 60_000; // tokens vanish shortly after the reporter dies
 const GAUGE_W = 5;
 
@@ -34,7 +35,7 @@ const flagPath = path.join(stateDir, "sidebar-reporter.enabled");
 const logPath = path.join(stateDir, "sidebar-reporter.log");
 
 const { loadSidebarConfig } = require("../lib/config");
-const SHORT = { claude: "CC", codex: "CDX", grok: "GRX" };
+const SHORT = { claude: "CC", codex: "CDX", grok: "GRX", agy: "AGY" };
 
 function run(args) {
   const r = spawnSync(herdr, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
@@ -60,10 +61,29 @@ function alivePid() {
 
 // ------------------------------------------------------------------ text
 
-function gaugeText(pct) {
-  const p = Math.max(0, Math.min(100, pct));
+// A token has one color, so filled and empty cells differ by shape. It gets
+// the percentage as displayed (rounded), so the bar always agrees with the
+// number: any nonzero shown value fills at least one cell (one eighth for
+// "blocks"). A nonfinite value draws as 0.
+const GAUGE_CELLS = {
+  boxes: ["\u25b0", "\u25b1"], // ▰ ▱
+  lines: ["\u2501", "\u2500"], // ━ ─
+  dots: ["\u25cf", "\u25cb"], // ● ○
+};
+const EIGHTHS = ["", "\u258f", "\u258e", "\u258d", "\u258c", "\u258b", "\u258a", "\u2589"]; // ▏…▉
+
+function gaugeText(pct, style = "boxes") {
+  const p = Number.isFinite(pct) ? Math.max(0, Math.min(100, pct)) : 0;
+  if (style === "none") return "";
+  if (style === "blocks") {
+    const eighths = Math.max(p > 0 ? 1 : 0, Math.round((p / 100) * GAUGE_W * 8));
+    const full = Math.floor(eighths / 8);
+    const part = EIGHTHS[eighths % 8];
+    return "\u2588".repeat(full) + part + "\u2591".repeat(GAUGE_W - full - (part ? 1 : 0)); // █ … ░
+  }
+  const [on, off] = GAUGE_CELLS[style] || GAUGE_CELLS.boxes;
   const filled = Math.max(p > 0 ? 1 : 0, Math.round((p / 100) * GAUGE_W));
-  return "\u25b0".repeat(filled) + "\u25b1".repeat(GAUGE_W - filled);
+  return on.repeat(filled) + off.repeat(GAUGE_W - filled);
 }
 
 // Sidebar tokens per pane. Dynamic color via severity-variant tokens: each
@@ -72,7 +92,8 @@ function gaugeText(pct) {
 // the rest are cleared, and Herdr hides valueless tokens. `_na` carries an
 // elapsed window (reset passed, no fresh sample) as a dim honest `-%`, so a
 // stale fallback still shows every window instead of dropping the session
-// one. `umodel` names the model an omp pane is currently running.
+// one. `umodel` names the model the pane's agent is currently running
+// (lib/models.js).
 const SLOTS = 3;
 const VARIANTS = ["ok", "warn", "bad", "na"];
 const ALL_TOKENS = ["upfx"]
@@ -92,7 +113,8 @@ function fmtAge(ms) {
   return `${Math.round(m / 1440)}d`;
 }
 
-function fmtReset(ms) {
+// clock "12h": 11:19pm, Nov 29 6pm; "24h": 23:19, Nov 29 18:00.
+function fmtReset(ms, clock = "12h") {
   const reset = new Date(ms);
   if (!Number.isFinite(reset.getTime())) return null;
   const now = new Date();
@@ -100,61 +122,52 @@ function fmtReset(ms) {
     reset.getFullYear() === now.getFullYear() &&
     reset.getMonth() === now.getMonth() &&
     reset.getDate() === now.getDate();
-  const hour = reset.getHours() % 12 || 12;
   const minute = String(reset.getMinutes()).padStart(2, "0");
+  const month = reset.toLocaleString("en-US", { month: "short" });
+  if (clock === "24h") {
+    const time = `${String(reset.getHours()).padStart(2, "0")}:${minute}`;
+    return sameDay ? time : `${month} ${reset.getDate()} ${time}`;
+  }
+  const hour = reset.getHours() % 12 || 12;
   const period = reset.getHours() < 12 ? "am" : "pm";
   if (sameDay) return `${hour}:${minute}${period}`;
-  const month = reset.toLocaleString("en-US", { month: "short" });
-  const clock = minute === "00" ? `${hour}${period}` : `${hour}:${minute}${period}`;
-  return `${month} ${reset.getDate()} ${clock}`;
+  const time = minute === "00" ? `${hour}${period}` : `${hour}:${minute}${period}`;
+  return `${month} ${reset.getDate()} ${time}`;
 }
 
-function usageTokens(vendor, snap, display) {
-  if (!snap || snap.windows.length === 0) return null;
+function usageTokens(vendor, snap, display, gauge, clock) {
+  const { summaryWindows } = require("../lib/limits");
+  const windows = summaryWindows(snap);
+  if (windows.length === 0) return null;
   // A stale fallback sample (no live data for a while) must not wear a
   // confident severity color: render dim with its age instead.
   const stale = !snap.live && Date.now() - snap.asOfMs > STALE_MS;
   const tokens = { upfx: SHORT[vendor] };
-  snap.windows.slice(0, SLOTS).forEach((w, i) => {
+  windows.slice(0, SLOTS).forEach((w, i) => {
     if (w.resetsAt && w.resetsAt < Date.now()) {
       tokens[`u${i + 1}_na`] = `${w.label} -%`;
       return;
     }
     const used = Math.max(0, Math.min(100, w.pct));
     const shown = Math.round(display === "remaining" ? 100 - used : used);
-    const reset = w.resetsAt ? fmtReset(w.resetsAt) : null;
+    const reset = w.resetsAt ? fmtReset(w.resetsAt, clock) : null;
     const resetSuffix = reset ? ` ↻${reset}` : "";
     if (stale) {
       tokens[`u${i + 1}_na`] = `${w.label} ${shown}% ·${fmtAge(snap.asOfMs)}${resetSuffix}`;
       return;
     }
+    const bar = gaugeText(shown, gauge);
     tokens[`u${i + 1}_${severity(used)}`] =
-      `${w.label} ${gaugeText(shown)} ${shown}%${resetSuffix}`;
+      `${w.label} ${bar ? `${bar} ` : ""}${shown}%${resetSuffix}`;
   });
   return tokens;
 }
 
 // ------------------------------------------------------ model detection
 
-// omp records model_change events (and per-message model fields) in its
-// session jsonl; the last occurrence in the tail is the active model.
-function ompModel(sessionPath) {
-  try {
-    const fd = fs.openSync(sessionPath, "r");
-    const size = fs.fstatSync(fd).size;
-    const len = Math.min(size, 65536);
-    const buf = Buffer.alloc(len);
-    fs.readSync(fd, buf, 0, len, size - len);
-    fs.closeSync(fd);
-    const matches = buf.toString("utf8").match(/"model":"([^"]+)"/g);
-    if (matches) {
-      const model = matches[matches.length - 1].slice(9, -1);
-      return model.replace(/^[^/]*\//, ""); // drop vendor prefix
-    }
-  } catch {}
-  return null;
-}
+const { modelSource, paneModel } = require("../lib/models");
 
+// An omp pane can run any vendor's model; its quota follows the model.
 function vendorForModel(model) {
   const m = model.toLowerCase();
   if (m.includes("claude")) return "claude";
@@ -171,23 +184,20 @@ function nextSeq() {
 
 function agentTokens(agent, limits, cfg) {
   let vendor = cfg.kindMap[agent.agent];
-  let model = null;
-  if (
-    cfg.showModel &&
-    agent.agent === "omp" &&
-    agent.agent_session &&
-    agent.agent_session.kind === "path"
-  ) {
-    model = ompModel(agent.agent_session.value);
-    if (model) vendor = vendorForModel(model) || vendor;
-  }
-  const tokens = (vendor && usageTokens(vendor, limits[vendor], cfg.display)) || {};
+  const model = cfg.showModel ? paneModel(agent) : null;
+  if (model && agent.agent === "omp") vendor = vendorForModel(model) || vendor;
+  const tokens = (vendor && usageTokens(vendor, limits[vendor], cfg.display, cfg.gauge, cfg.clock)) || {};
   if (model) tokens.umodel = model;
-  return Object.keys(tokens).length > 0 ? { model, tokens } : null;
+  return { model, tokens };
 }
 
-function reportAgent(agent, limits, cfg, snapshot = agentTokens(agent, limits, cfg)) {
-  if (!snapshot) return null;
+// Send a pane its tokens and clear the rest. A pane with no tokens gets an
+// all-clear only when it carried some before, so a model or quota row that
+// went away does not linger until the TTL. Returns whether the pane now
+// carries tokens.
+function reportAgent(agent, snapshot, hadTokens) {
+  const empty = Object.keys(snapshot.tokens).length === 0;
+  if (empty && !hadTokens) return false;
   const args = [
     "pane",
     "report-metadata",
@@ -204,20 +214,18 @@ function reportAgent(agent, limits, cfg, snapshot = agentTokens(agent, limits, c
     else args.push("--clear-token", name);
   }
   run(args);
-  return snapshot.model;
+  return !empty;
 }
 
-function refreshModel(runtime, paneId) {
+function refreshModel(runtime, paneId, cfg = loadConfig()) {
   const agent = runtime.agents.get(paneId);
   if (!agent) return;
-  const cfg = loadConfig();
   const snapshot = agentTokens(agent, runtime.limits, cfg);
-  const model = snapshot && snapshot.model;
-  if (model === runtime.models.get(paneId)) return;
+  if (snapshot.model === runtime.models.get(paneId)) return;
   try {
-    reportAgent(agent, runtime.limits, cfg, snapshot);
-    runtime.models.set(paneId, model);
-    runtime.reported.add(paneId);
+    if (reportAgent(agent, snapshot, runtime.reported.has(paneId))) runtime.reported.add(paneId);
+    else runtime.reported.delete(paneId);
+    runtime.models.set(paneId, snapshot.model);
   } catch (e) {
     process.stderr.write(`[${new Date().toISOString()}] model report ${paneId}: ${e.message}\n`);
   }
@@ -227,9 +235,8 @@ function syncModelWatchers(runtime, cfg) {
   const desired = new Map();
   if (cfg.showModel) {
     for (const agent of runtime.agents.values()) {
-      if (agent.agent === "omp" && agent.agent_session && agent.agent_session.kind === "path") {
-        desired.set(agent.pane_id, agent.agent_session.value);
-      }
+      const source = modelSource(agent);
+      if (source) desired.set(agent.pane_id, source.path);
     }
   }
 
@@ -254,6 +261,21 @@ function closeModelWatchers(runtime) {
   runtime.watchers.clear();
 }
 
+function setAgents(runtime) {
+  const agents = run(["agent", "list"]).result.agents || [];
+  runtime.agents = new Map(agents.filter((a) => a.pane_id).map((a) => [a.pane_id, a]));
+}
+
+// Between quota ticks: pick up new panes, new sessions (/clear, resume) and
+// session files that did not exist yet, so a model shows within seconds
+// instead of at the next tick.
+function discover(runtime) {
+  const cfg = loadConfig();
+  if (!cfg.showModel) return;
+  setAgents(runtime);
+  syncModelWatchers(runtime, cfg);
+  for (const paneId of runtime.agents.keys()) refreshModel(runtime, paneId, cfg);
+}
 
 // ------------------------------------------------------------------ loop
 
@@ -262,29 +284,30 @@ async function tick(runtime) {
   const limits = await collectLimits();
   process.stderr.write(
     `[${new Date().toISOString()}] limits ` +
-      ["claude", "codex", "grok"]
+      ["claude", "codex", "grok", "agy"]
         .map((v) => `${v}=${limits[v] ? (limits[v].live ? "live" : "file") : "none"}`)
         .join(" ") +
       "\n",
   );
   const cfg = loadConfig();
-  const agents = run(["agent", "list"]).result.agents || [];
   runtime.limits = limits;
-  runtime.agents = new Map(agents.filter((a) => a.pane_id).map((a) => [a.pane_id, a]));
+  setAgents(runtime);
   syncModelWatchers(runtime, cfg);
 
-  const seen = new Set();
+  const reported = new Set();
   for (const agent of runtime.agents.values()) {
+    const paneId = agent.pane_id;
+    const hadTokens = runtime.reported.has(paneId);
     try {
-      const model = reportAgent(agent, limits, cfg);
-      runtime.models.set(agent.pane_id, model);
-      seen.add(agent.pane_id);
+      const snapshot = agentTokens(agent, limits, cfg);
+      if (reportAgent(agent, snapshot, hadTokens)) reported.add(paneId);
+      runtime.models.set(paneId, snapshot.model);
     } catch (e) {
-      process.stderr.write(`[${new Date().toISOString()}] report ${agent.pane_id}: ${e.message}\n`);
+      if (hadTokens) reported.add(paneId); // still to be cleared on exit
+      process.stderr.write(`[${new Date().toISOString()}] report ${paneId}: ${e.message}\n`);
     }
   }
-  runtime.reported.clear();
-  for (const paneId of seen) runtime.reported.add(paneId);
+  runtime.reported = reported;
 }
 
 function clearAll(reported) {
@@ -334,8 +357,16 @@ async function runMode() {
       busy = false;
     }
   };
-  await safeTick();
+  const safeDiscover = () => {
+    try {
+      discover(runtime);
+    } catch (e) {
+      process.stderr.write(`[${new Date().toISOString()}] discover: ${e.message}\n`);
+    }
+  };
+  await safeTick(); // discovery reports quota too, so it starts once limits are known
   setInterval(safeTick, INTERVAL_MS);
+  setInterval(safeDiscover, DISCOVER_MS);
 }
 
 // ------------------------------------------------------------------ control
