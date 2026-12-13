@@ -165,7 +165,7 @@ function usageTokens(vendor, snap, display, gauge, clock) {
 
 // ------------------------------------------------------ model detection
 
-const { modelSource, paneModel } = require("../lib/models");
+const { modelSource, paneModelInfo } = require("../lib/models");
 
 // An omp pane can run any vendor's model; its quota follows the model.
 function vendorForModel(model) {
@@ -182,13 +182,20 @@ function nextSeq() {
   return String(lastSeq);
 }
 
+// OpenCode records which provider serves its model; these share a quota the
+// reporter already tracks.
+const PROVIDER_VENDOR = { anthropic: "claude", openai: "codex", xai: "grok" };
+
 function agentTokens(agent, limits, cfg) {
   let vendor = cfg.kindMap[agent.agent];
-  const model = cfg.showModel ? paneModel(agent) : null;
+  const info = cfg.showModel ? paneModelInfo(agent) : null;
+  const model = info ? info.model : null;
   if (model && agent.agent === "omp") vendor = vendorForModel(model) || vendor;
+  if (info && info.provider) vendor = PROVIDER_VENDOR[info.provider] || vendor;
   const tokens = (vendor && usageTokens(vendor, limits[vendor], cfg.display, cfg.gauge, cfg.clock)) || {};
   if (model) tokens.umodel = model;
-  return { model, tokens };
+  // What a model change can alter: the token, and which quota row shows.
+  return { model, key: `${vendor || ""}\n${model || ""}`, tokens };
 }
 
 // Send a pane its tokens and clear the rest. A pane with no tokens gets an
@@ -221,11 +228,11 @@ function refreshModel(runtime, paneId, cfg = loadConfig()) {
   const agent = runtime.agents.get(paneId);
   if (!agent) return;
   const snapshot = agentTokens(agent, runtime.limits, cfg);
-  if (snapshot.model === runtime.models.get(paneId)) return;
+  if (snapshot.key === runtime.models.get(paneId)) return;
   try {
     if (reportAgent(agent, snapshot, runtime.reported.has(paneId))) runtime.reported.add(paneId);
     else runtime.reported.delete(paneId);
-    runtime.models.set(paneId, snapshot.model);
+    runtime.models.set(paneId, snapshot.key);
   } catch (e) {
     process.stderr.write(`[${new Date().toISOString()}] model report ${paneId}: ${e.message}\n`);
   }
@@ -301,7 +308,7 @@ async function tick(runtime) {
     try {
       const snapshot = agentTokens(agent, limits, cfg);
       if (reportAgent(agent, snapshot, hadTokens)) reported.add(paneId);
-      runtime.models.set(paneId, snapshot.model);
+      runtime.models.set(paneId, snapshot.key);
     } catch (e) {
       if (hadTokens) reported.add(paneId); // still to be cleared on exit
       process.stderr.write(`[${new Date().toISOString()}] report ${paneId}: ${e.message}\n`);

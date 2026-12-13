@@ -222,8 +222,8 @@ omp = "claude"
   `claude→CC, codex→CDX, grok→GRX, agy→AGY, omp→CC`.
 - `showModel` — `true` (default) watches each agent's model source, fills
   `$umodel` within about 250 ms of a model change, and routes an omp pane's
-  quota to its model's vendor; `false` keeps the static `kindMap` routing and
-  hides the token.
+  quota to its model's vendor and an OpenCode pane's to its model's provider;
+  `false` keeps the static `kindMap` routing and hides the token.
 
 #### Model token
 
@@ -236,15 +236,28 @@ Nothing is fetched and no agent is asked:
 | Codex | `~/.codex/sessions/**/rollout-*-<session>.jsonl` | `payload.model` of the last `turn_context` event, e.g. `gpt-5-codex` |
 | Antigravity | `~/.gemini/antigravity-cli/settings.json` | `model`, e.g. `Orchestrator (Neon)` |
 | omp | the session log Herdr reports | the last `model` field, vendor prefix dropped |
+| OpenCode | `~/.local/share/opencode/opencode.db` (SQLite) | `model.id` of the session's `session_v2` row, e.g. `glm-5.4` |
 
 The session comes from Herdr's own agent integration (`agent_session` in
-`herdr agent list`). `CLAUDE_CONFIG_DIR` and `CODEX_HOME` are honored. Limits:
+`herdr agent list`). `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `XDG_DATA_HOME`
+are honored. OpenCode's database is read with Node's built-in `node:sqlite`
+(Node 22.13+), or the `sqlite3` CLI on older Node.
+
+An OpenCode pane's quota row follows its model's provider: `anthropic` shows
+CC, `openai` CDX and `xai` GRX. Any other provider falls back to `kindMap`,
+which has no `opencode` entry by default, so the pane shows only its model. The
+row shows the subscription's quota even when OpenCode reaches that provider
+with an API key instead.
+
+Limits:
 
 - Claude Code records the model only with each reply, so after `/model` the
   token changes with the next reply, and a new session shows no model until
   its first one.
 - Antigravity keeps one `/model` choice for the whole CLI, so every agy pane
   on a machine shows the current choice.
+- OpenCode records a model switch when the next message is sent, so the
+  token changes then.
 - The reporter reads local files, so it covers only agents on its own
   machine. Agents on an SSH machine get the token from a reporter running
   there.
