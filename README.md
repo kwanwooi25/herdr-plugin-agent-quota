@@ -34,7 +34,10 @@ Every command runs Node through `scripts/node.sh`. A Herdr server started
 over SSH, as on a machine you reach with `herdr machine`, has a bare `PATH`
 that misses Homebrew or nvm. When `node` isn't on that `PATH`, the script
 takes `PATH` from your login shell, so `node` and the agent CLIs the plugin
-runs (`herdr`, `agy`, `grok`) are still found.
+runs (`herdr`, `agy`, `grok`) are still found. A login shell reads your login
+profile (`~/.zprofile`, `~/.bash_profile`, fish's config), not `~/.zshrc`. If
+only `~/.zshrc` puts Node on your `PATH`, as nvm's installer does, add that
+`PATH` setup to `~/.zprofile` too.
 
 ## Use
 
