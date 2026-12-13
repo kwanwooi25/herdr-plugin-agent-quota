@@ -241,7 +241,7 @@ Nothing is fetched and no agent is asked:
 The session comes from Herdr's own agent integration (`agent_session` in
 `herdr agent list`). `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `XDG_DATA_HOME`
 are honored. OpenCode's database is read with Node's built-in `node:sqlite`
-(Node 22.13+), or the `sqlite3` CLI on older Node.
+(Node 22.13+); older Node needs the `sqlite3` CLI instead.
 
 An OpenCode pane's quota row follows its model's provider: `anthropic` shows
 CC, `openai` CDX and `xai` GRX. Any other provider falls back to `kindMap`,
