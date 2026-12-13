@@ -9,22 +9,22 @@ platforms = ["linux", "macos"]
 id = "open"
 title = "Open agent usage dashboard"
 contexts = ["workspace"]
-command = ["node", "scripts/open-pane.js"]
+command = ["/bin/sh", "scripts/node.sh", "scripts/open-pane.js"]
 
 [[actions]]
 id = "statusbar"
 title = "Toggle usage statusbar"
 contexts = ["workspace"]
-command = ["node", "scripts/dock-statusbar.js"]
+command = ["/bin/sh", "scripts/node.sh", "scripts/dock-statusbar.js"]
 
 [[actions]]
 id = "sidebar"
 title = "Toggle sidebar usage tokens"
 contexts = ["workspace"]
-command = ["node", "scripts/sidebar-reporter.js", "--toggle"]
+command = ["/bin/sh", "scripts/node.sh", "scripts/sidebar-reporter.js", "--toggle"]
 
 [[startup]]
-command = ["node", "scripts/sidebar-reporter.js", "--resume"]
+command = ["/bin/sh", "scripts/node.sh", "scripts/sidebar-reporter.js", "--resume"]
 
 [[panes]]
 id = "dashboard"
@@ -32,10 +32,10 @@ title = "Agent Quota"
 placement = "popup"
 width = "85%"
 height = "85%"
-command = ["node", "index.js"]
+command = ["/bin/sh", "scripts/node.sh", "index.js"]
 
 [[panes]]
 id = "statusbar"
 title = "Agent Quota Bar"
 placement = "split"
-command = ["node", "index.js", "--statusbar"]
+command = ["/bin/sh", "scripts/node.sh", "index.js", "--statusbar"]

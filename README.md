@@ -30,6 +30,12 @@ Or link a local checkout while developing:
 herdr plugin link /path/to/herdr-plugin-agent-quota
 ```
 
+Every command runs Node through `scripts/node.sh`. A Herdr server started
+over SSH, as on a machine you reach with `herdr machine`, has a bare `PATH`
+that misses Homebrew or nvm. When `node` isn't on that `PATH`, the script
+takes `PATH` from your login shell, so `node` and the agent CLIs the plugin
+runs (`herdr`, `agy`, `grok`) are still found.
+
 ## Use
 
 Open the dashboard popup:
