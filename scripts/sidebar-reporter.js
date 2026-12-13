@@ -35,7 +35,7 @@ const flagPath = path.join(stateDir, "sidebar-reporter.enabled");
 const logPath = path.join(stateDir, "sidebar-reporter.log");
 
 const { loadSidebarConfig } = require("../lib/config");
-const SHORT = { claude: "CC", codex: "CDX", grok: "GRX", agy: "AGY" };
+const SHORT = { claude: "CC", codex: "CDX", grok: "GRX", agy: "AGY", ollama: "OLL" };
 
 function run(args) {
   const r = spawnSync(herdr, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
@@ -184,14 +184,21 @@ function nextSeq() {
 
 // OpenCode records which provider serves its model; these share a quota the
 // reporter already tracks.
-const PROVIDER_VENDOR = { anthropic: "claude", openai: "codex", xai: "grok" };
+const PROVIDER_VENDOR = { anthropic: "claude", openai: "codex", xai: "grok", "ollama-cloud": "ollama" };
+
+function providerVendor(provider, model) {
+  // A cloud model reached through the local Ollama server (glm-5.4:cloud,
+  // gpt-oss:120b-cloud) counts against Ollama Cloud; a local model does not.
+  if (provider === "ollama") return /[:-]cloud$/i.test(model) ? "ollama" : null;
+  return PROVIDER_VENDOR[provider] || null;
+}
 
 function agentTokens(agent, limits, cfg) {
   let vendor = cfg.kindMap[agent.agent];
   const info = cfg.showModel ? paneModelInfo(agent) : null;
   const model = info ? info.model : null;
   if (model && agent.agent === "omp") vendor = vendorForModel(model) || vendor;
-  if (info && info.provider) vendor = PROVIDER_VENDOR[info.provider] || vendor;
+  if (info && info.provider) vendor = providerVendor(info.provider, info.model) || vendor;
   const tokens = (vendor && usageTokens(vendor, limits[vendor], cfg.display, cfg.gauge, cfg.clock)) || {};
   if (model) tokens.umodel = model;
   // What a model change can alter: the token, and which quota row shows.
@@ -291,7 +298,7 @@ async function tick(runtime) {
   const limits = await collectLimits();
   process.stderr.write(
     `[${new Date().toISOString()}] limits ` +
-      ["claude", "codex", "grok", "agy"]
+      ["claude", "codex", "grok", "agy", "ollama"]
         .map((v) => `${v}=${limits[v] ? (limits[v].live ? "live" : "file") : "none"}`)
         .join(" ") +
       "\n",

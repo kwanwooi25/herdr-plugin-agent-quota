@@ -1,8 +1,8 @@
 # Agent Quota — Herdr plugin
 
 Token and cost usage dashboard for **Claude Code**, **Codex**, and **Grok**,
-rendered in a Herdr popup pane, plus rate-limit gauges for those three and
-**Antigravity** (`agy`). Zero dependencies, no build step (Node ≥ 18).
+rendered in a Herdr popup pane, plus rate-limit gauges for those three,
+**Antigravity** (`agy`) and **Ollama Cloud**. Zero dependencies, no build step (Node ≥ 18).
 
 ## What it reads
 
@@ -108,6 +108,14 @@ each affected row when falling back to data older than 6 hours):
   bar lists every window; the sidebar row and `--oneline` show the Gemini
   windows plus the busiest other window once any of it is used. No file
   fallback exists.
+- **Ollama Cloud** — `GET /api/balance` ([docs](https://docs.ollama.com/api/balance))
+  on the local Ollama server (`OLLAMA_HOST`, default `127.0.0.1:11434`),
+  which answers for the account `ollama signin` signed in with, so no key is
+  needed. If that fails and `OLLAMA_API_KEY` is set, `ollama.com/api/balance`
+  is asked with the key. Plans from before September 2026 show a `5h` session
+  and a `wk` window; newer plans show their monthly allowance as `mo`.
+  Purchased credits have no limit, so they are not shown. No file fallback
+  exists.
 
 Privacy: tokens are read locally and sent only to their own vendor's API over
 HTTPS; nothing is logged or written to disk. Live results are cached in
@@ -244,7 +252,8 @@ are honored. OpenCode's database is read with Node's built-in `node:sqlite`
 (Node 22.13+); older Node needs the `sqlite3` CLI instead.
 
 An OpenCode pane's quota row follows its model's provider: `anthropic` shows
-CC, `openai` CDX and `xai` GRX. Any other provider falls back to `kindMap`,
+CC, `openai` CDX, `xai` GRX and `ollama-cloud` OLL, as does `ollama` for a
+cloud model (`glm-5.4:cloud`). Any other provider falls back to `kindMap`,
 which has no `opencode` entry by default, so the pane shows only its model. The
 row shows the subscription's quota even when OpenCode reaches that provider
 with an API key instead.

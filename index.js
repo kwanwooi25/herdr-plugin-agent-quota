@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Agent Quota dashboard: token & cost usage for Claude Code, Codex, and Grok;
-// rate-limit views also cover Antigravity.
+// rate-limit views also cover Antigravity and Ollama Cloud.
 //
 // Interactive TUI when run in a Herdr popup pane (or any TTY).
 // `node index.js --report [--days N]` prints a plain-text report and exits.
@@ -10,10 +10,10 @@ const { collectUsage } = require("./lib/collect");
 const { loadSidebarConfig } = require("./lib/config");
 
 const AGENTS = ["claude", "codex", "grok"]; // token & cost usage
-const LIMIT_AGENTS = ["claude", "codex", "grok", "agy"]; // rate limits
-const AGENT_LABEL = { claude: "Claude Code", codex: "Codex", grok: "Grok", agy: "Antigravity" };
-const AGENT_SHORT = { claude: "CC", codex: "CDX", grok: "GRX", agy: "AGY" };
-const AGENT_COLOR = { claude: 208, codex: 75, grok: 250, agy: 105 };
+const LIMIT_AGENTS = ["claude", "codex", "grok", "agy", "ollama"]; // rate limits
+const AGENT_LABEL = { claude: "Claude Code", codex: "Codex", grok: "Grok", agy: "Antigravity", ollama: "Ollama Cloud" };
+const AGENT_SHORT = { claude: "CC", codex: "CDX", grok: "GRX", agy: "AGY", ollama: "OLL" };
+const AGENT_COLOR = { claude: 208, codex: 75, grok: 250, agy: 105, ollama: 180 };
 
 const stateDir = process.env.HERDR_PLUGIN_STATE_DIR || null;
 const configDir = process.env.HERDR_PLUGIN_CONFIG_DIR || null;
@@ -351,7 +351,7 @@ function gauge(pct, width, usedPct = pct) {
 
 async function statusbarMode() {
   const { collectLimits } = require("./lib/limits");
-  let limits = { claude: null, codex: null, grok: null, agy: null };
+  let limits = { claude: null, codex: null, grok: null, agy: null, ollama: null };
 
   const out = process.stdout;
   out.write("\x1b[?1049h\x1b[?25l");
